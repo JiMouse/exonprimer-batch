@@ -29,7 +29,9 @@ Gatekeeper may need `xattr -d com.apple.quarantine tools/isPcr`.
 ## How long a build takes
 
 Designing is not the cost — a fully cached run does 5 genes in 0.86 s at 97 % CPU, so the 6,437
-genes are about **18 minutes of computation**. Everything else is waiting on public APIs, which
+genes of the earlier panel were about **18 minutes of computation** (about 55 for today's 19,435,
+plus the rescue layouts and the paralog comparison, which only run on failed targets and on
+targets in segmental duplications). Everything else is waiting on public APIs, which
 is why the pipeline is shaped around cutting the *number* of requests rather than their size.
 Measured per gene, in series:
 
@@ -53,8 +55,10 @@ is UCSC's own recommendation for bulk use, but querying `dbSnp155Common.bb` (1.9
 range costs 2.0 s per gene — no better than the API — so it would only pay off by downloading and
 caching the file, which is a separate piece of work.
 
-In the sharded workflow (4 concurrent jobs) that is roughly **2 h 45 for 6,437 genes**, against
-about 46 h before.
+In the sharded workflow (4 concurrent jobs) that was roughly **2 h 45 for 6,437 genes**, against
+about 46 h before. The full list — 19,435 genes, 130 chunks of 150 — scales to **about 8–9 hours**
+with the defaults, the same as qpcrprimer-batch for the same list; a re-run that only changes the
+design answers from the per-chunk caches and is much shorter.
 
 ## Publish the website on GitHub
 
@@ -87,6 +91,16 @@ Tune it from the **Actions** tab: `chunk_size` (genes per job, default 150) and 
 (concurrent jobs, default 4). **Keep `max_parallel` low** — every job queries Ensembl and UCSC,
 and parallel jobs multiply that load on public servers.
 
+### Refreshing the gene list
+
+`genes.txt` is every protein-coding gene with a **MANE Select** transcript, from NCBI's MANE
+summary file, plus a few symbols kept from the earlier panel that MANE does not list. To pick up a
+new MANE release, run **Actions → Refresh gene list**: it runs `scripts/protein_coding_genes.py`,
+which keeps the header and any transcript overrides, and attaches the new `genes.txt` with a
+report of the symbols added and removed (also printed in the run log). Review it, then commit it.
+The list is shared with qpcrprimer-batch; refreshing one and copying it to the other keeps the
+two sites on the same genes.
+
 ### Changing the website without rebuilding the data
 
 The built data is also published as an asset on the `data-cache` prerelease, named after a
@@ -95,7 +109,7 @@ fingerprint of the inputs that determine it — `genes.txt`, `exonprimer_batch.p
 deliberately **not** part of that fingerprint.
 
 So editing `site/index.html` leaves the fingerprint unchanged: `plan` finds the published asset,
-the 43 `design` jobs are skipped, `merge` restores the data and the site redeploys in a couple of
+the 130 `design` jobs are skipped, `merge` restores the data and the site redeploys in a couple of
 minutes. Editing `genes.txt` changes the fingerprint and the data is rebuilt as usual. Tick
 **force_rebuild** in the Actions tab to rebuild regardless.
 

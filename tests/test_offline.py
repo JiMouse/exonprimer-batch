@@ -693,6 +693,40 @@ def test_paralog_comparison_can_be_turned_off():
     assert a["layout"] == "standard" and "paralog" not in a["pairs"][0]
 
 
+# ---------------------------------------------------------------- gene list refresh
+def test_gene_list_refresh_keeps_header_and_overrides():
+    """scripts/protein_coding_genes.py: MANE Select symbols only, the header
+    and transcript overrides of the current list kept, unknown symbols
+    dropped unless --keep-unknown."""
+    import contextlib
+    import gzip
+    import importlib.util
+    import io
+    spec = importlib.util.spec_from_file_location(
+        "protein_coding_genes", Path(__file__).resolve().parents[1] / "scripts" / "protein_coding_genes.py")
+    pcg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pcg)
+    summary = ("#NCBI_GeneID\tEnsembl_Gene\tHGNC_ID\tsymbol\tname\tRefSeq_nuc\tRefSeq_prot\t"
+               "Ensembl_nuc\tEnsembl_prot\tMANE_status\n"
+               "1\tE1\tH1\tBRCA1\tx\tNM_1\tNP_1\tENST1\tENSP1\tMANE Select\n"
+               "2\tE2\tH2\tPOLG\tx\tNM_2\tNP_2\tENST2\tENSP2\tMANE Select\n"
+               "2\tE2\tH2\tPOLG\tx\tNM_3\tNP_3\tENST3\tENSP3\tMANE Plus Clinical\n"
+               "3\tE3\tH3\tTP53\tx\tNM_4\tNP_4\tENST4\tENSP4\tMANE Select\n")
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        gz = td / "MANE.GRCh38.v9.summary.txt.gz"
+        gz.write_bytes(gzip.compress(summary.encode()))
+        cur = td / "genes.txt"
+        cur.write_text("# header line\n#\nBRCA1  ENST00000357654\nOLDSYMBOL\nPOLG\n")
+        out = td / "new.txt"
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcg.main(["--genes", str(cur), "--out", str(out), "--summary", str(gz)])
+        assert out.read_text().splitlines() == ["# header line", "#", "BRCA1  ENST00000357654", "POLG", "TP53"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcg.main(["--genes", str(cur), "--out", str(out), "--summary", str(gz), "--keep-unknown"])
+        assert "OLDSYMBOL" in out.read_text().splitlines()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

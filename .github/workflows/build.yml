@@ -293,21 +293,20 @@ jobs:
           gh release view "$DATA_TAG" >/dev/null 2>&1 || \
             gh release create "$DATA_TAG" --prerelease \
               --title "Built data (cache)" \
-              --notes "Built primer data, one asset per input fingerprint. Not a software release: it exists so a website-only change can redeploy without designing 4,000+ genes again. Created automatically by the build workflow."
+              --notes "Built primer data, one asset per input fingerprint. Not a software release: it exists so a website-only change can redeploy without designing thousands of genes again. Created automatically by the build workflow."
           gh release upload "$DATA_TAG" "$f" --clobber
           # keep the three newest fingerprints
           gh release view "$DATA_TAG" --json assets \
             --jq '.assets | sort_by(.createdAt) | reverse | .[3:] | .[].name' \
             | while read -r old; do [ -n "$old" ] && gh release delete-asset "$DATA_TAG" "$old" -y; done
 
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: site
-
+      # The workbook is kept even when the gate below refuses to deploy, so a
+      # partial build can still be inspected; a re-run replaces it.
       - uses: actions/upload-artifact@v7
         with:
           name: exon_primers
           path: site/exon_primers.xlsx
+          overwrite: true
 
       # Genes from a missing chunk vanish from the site without appearing in
       # index.json's error list, so an incomplete build must not replace a
@@ -323,6 +322,13 @@ jobs:
             exit 1
           fi
           echo "all $want chunks present"
+
+      # Only after the gate: a refused attempt must leave no "github-pages"
+      # artifact behind, or "Re-run failed jobs" uploads a second one and
+      # deploy-pages fails with "Multiple artifacts named github-pages".
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
 
       # The data is committed, so each build records what actually changed:
       # `git log -p site/data/genes/POLG.json` becomes the history of that

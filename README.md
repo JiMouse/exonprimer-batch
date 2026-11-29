@@ -8,11 +8,14 @@ gene and an exon — or paste a variant — to get the precomputed primers. Sear
 a variant (`POLG:c.2243G>C`) or a position (`chr15:89327201`), and download the whole panel as
 one Excel workbook.
 
-The gene list covers **6,437 genes** (GRCh38, MANE Select) — the original panel merged with the
-**OMIM-morbid set**, every gene with an OMIM disease. **6,370** of them reach the site; the 67
-that do not are listed in the Problems sheet — 59 have no protein-coding transcript at all
-(ncRNAs and pseudogenes such as *ATXN8OS*, *CYP21A1P*, *DUX4L1*, which have no coding exon to
-target) and 8 are symbols Ensembl cannot resolve.
+The gene list covers **19,435 genes** (GRCh38, MANE Select): every protein-coding gene with a
+MANE Select transcript, plus 72 symbols of the earlier panel that MANE does not list
+(mitochondrial genes, a few non-coding or renamed genes), so nothing already published
+disappears. It is the same list as [qpcrprimer-batch](https://github.com/JiMouse/qpcrprimer-batch).
+Genes that cannot reach the site — no protein-coding transcript (ncRNAs and pseudogenes such as
+*ATXN8OS*, *CYP21A1P*, which have no coding exon to target) or a symbol Ensembl cannot resolve —
+are listed in the Problems sheet. To pick up a new MANE release, run **Actions → Refresh gene
+list** (see [Building and publishing](docs/build-and-deploy.md#refreshing-the-gene-list)).
 
 > ExonPrimer itself (IHG, Helmholtz Munich) is a web form that does not allow automated
 > access, so this project reproduces its method locally with Primer3 instead of querying it.
