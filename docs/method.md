@@ -16,13 +16,14 @@ For each gene in `genes.txt`:
 3. Applies ExonPrimer's rules:
    - primer 3′ end at least `--min-dist` bp (default 50) from the exon/intron boundary,
      within a `--primer-region` window (default 150 bp) beyond that;
-   - **PCR products are 200–500 bp** by default (`--product MIN MAX`);
+   - **PCR products are 200–550 bp** by default (`--product MIN MAX`; `--product 200 500` for
+     the original ExonPrimer setting);
    - exons separated by a short intron are **combined** into one amplicon if they still fit in
      one product — e.g. `E2-3` (turn off with `--no-combine`);
    - exons too long for one product get **several primer pairs** on overlapping fragments
      (`--overlap`, default 50 bp) — e.g. `E9a`, `E9b`, `E9c`. The largest target per pair is
-     derived from the product range: 500 − 2 × (50 bp min distance + 20 nt primer + 20 bp margin)
-     = 320 bp (override with `--max-target`);
+     derived from the product range: 550 − 2 × (50 bp min distance + 20 nt primer + 20 bp margin)
+     = 370 bp (override with `--max-target`);
    - repeats are soft-masked and primers with a 3′ end in a repeat are rejected
      (the equivalent of ExonPrimer's mispriming-library option).
 4. Runs Primer3 (Tm 57–63 °C, opt 60; 18–27 nt, opt 20; GC 30–70 %; GC clamp), with the two

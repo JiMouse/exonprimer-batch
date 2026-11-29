@@ -166,10 +166,10 @@ def check_gene(sym, p=None, ucsc=None):
 def test_plus_strand():
     _, g = check_gene("PLUSGENE")
     labels = [a["label"] for a in g["amplicons"]]
-    # exons 2-3 span 421 bp: too long for one <=500-bp product -> one pair each
+    # exons 2-3 span 421 bp: more than max_target (370) -> one pair each
     assert labels[0] == "1" and "2" in labels and "3" in labels and "2-3" not in labels
     # 1401-bp exon -> 6 overlapping fragments, each with its own primer pair
-    assert [l for l in labels if l.startswith("4")] == ["4a", "4b", "4c", "4d", "4e", "4f"]
+    assert [l for l in labels if l.startswith("4")] == ["4a", "4b", "4c", "4d", "4e"]
     assert all(a["status"] == "OK" and a["tier"] == "clean" for a in g["amplicons"])
 
 
@@ -188,7 +188,7 @@ def test_no_combine_and_full_exon():
 
 def test_default_product_range_and_derived_target():
     p = epb.Params()
-    assert (p.product_min, p.product_max, p.max_target) == (200, 500, 320)
+    assert (p.product_min, p.product_max, p.max_target) == (200, 550, 370)
     # small exon (exon 2 alone, 121 bp) still gives >= 200 bp
     _, g = check_gene("PLUSGENE", epb.Params(combine=False))
     assert amp(g, "2")["pairs"][0]["product"] >= 200
@@ -253,8 +253,14 @@ def test_strict_mode_refuses_snps():
     _, g = run("PLUSGENE", epb.Params(fallback=False, rescue=False), uc)
     assert any(f["label"] == "5" for f in g["failures"])
     # with the rescue layouts on, strict still means clean: the pair found
-    # beyond the window has no SNP and no repeat under it
+    # beyond the SNP-dense window has no SNP and no repeat under it
     _, g = run("PLUSGENE", epb.Params(fallback=False), uc)
+    a = amp(g, "5")
+    b = a["pairs"][0]
+    assert a["tier"] == "clean" and a["layout"] == "wide" and a["status"] == "OK"
+    assert not b["f_snps"] and not b["f_repeat"] and b["f_dist"] >= 200
+    # in a 500-bp product there is no room past the window: the primer comes closer instead
+    _, g = run("PLUSGENE", epb.Params(fallback=False, product_max=500), uc)
     a = amp(g, "5")
     b = a["pairs"][0]
     assert a["tier"] == "clean" and a["layout"] == "close" and a["status"] == "CHECK"
@@ -625,7 +631,7 @@ def test_close_rescue_keeps_the_floor_and_unique_3prime_ends():
 
 def test_split_rescue():
     """210 bp of repeat on each side of exon 5's coding part: one amplicon
-    would exceed 500 bp and no primer fits near the exon, so the exon is cut
+    would exceed 550 bp and no primer fits near the exon, so the exon is cut
     in two. Each fragment keeps its intronic primer >= min_dist out, its inner
     primer lies inside the exon, and each inner primer plus read_margin is read
     by the other fragment, so every coding base is covered."""
