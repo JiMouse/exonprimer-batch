@@ -38,7 +38,10 @@ For each gene in `genes.txt`:
   (`E2-3`), exons too long for one product are split into overlapping fragments (`E9a`, `E9b`);
 - Primer3 at Tm 57–63 °C (opt 60), 18–27 nt, GC 30–70 %, the two primers matched to within 2 °C;
 - common SNPs (UCSC `dbSnp155Common`, MAF ≥ 1 %) and repeats are masked **before** design;
-  segmental duplications and genome-wide isPcr products are flagged.
+  segmental duplications and genome-wide isPcr products are flagged, and primers are compared
+  with the duplicated copy (copy-specific primers preferred when every pair matches it);
+- when that layout finds nothing, **rescue** layouts are tried: a wider window, primers closer to
+  the exon (down to 20 bp), then the exon split into two amplicons — always marked.
 
 An amplicon is **OK** only if it is clean of SNPs and repeats, designed with normal settings,
 outside segmental duplications and (when checked) specific. Otherwise it is **Check**, with the

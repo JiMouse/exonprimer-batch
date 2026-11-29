@@ -28,6 +28,21 @@ random.seed(7)
 CHROM = "".join(random.choice("ACGT") for _ in range(60000))
 CHROM = CHROM[:9000] + CHROM[9000:9400].lower() + CHROM[9400:]  # a soft-masked repeat
 
+# chr9 carries a 99% copy of chr1:17001-24000 (around PLUSGENE exon 5), with
+# single-base differences at the chr1 positions in PSV; chr8 an inverted copy.
+SD_START, SD_END = 17001, 24000
+PSV = (19870, 19880, 20330, 20345)
+
+
+def _copy(psv):
+    s = list(CHROM[SD_START - 1:SD_END].upper())
+    for g in psv:
+        s[g - SD_START] = {"A": "C", "C": "G", "G": "T", "T": "A"}[s[g - SD_START]]
+    return "".join(s)
+
+
+GENOME = {"1": CHROM, "9": _copy(PSV), "8": rc(_copy(PSV)), "7": _copy(())}
+
 GENES = {
     "PLUSGENE": dict(strand=1, exons=[(5000, 5300), (8000, 8120), (8300, 8420),
                                       (12000, 13400), (20000, 20600)], tl=(5150, 20250)),
@@ -52,7 +67,7 @@ class FakeEnsembl:
 
     def sequence(self, chrom, start, end, strand):
         self.gets = getattr(self, "gets", 0) + 1
-        s = CHROM[start - 1:end]
+        s = GENOME[chrom][start - 1:end]
         return s if strand == 1 else rc(s)
 
     def sequences(self, regions):
@@ -60,7 +75,7 @@ class FakeEnsembl:
         self.posts = getattr(self, "posts", 0) + 1
         out = {}
         for q in regions:
-            chrom, rest = q.split(":")
+            chrom, rest = q.split(":", 1)
             span, strand = rest.rsplit(":", 1)
             a, b = (int(x) for x in span.split(".."))
             out[q] = self.sequence(chrom, a, b, int(strand))
@@ -110,6 +125,7 @@ def run(sym, p=None, ucsc=None):
     p = p or epb.Params()
     m = epb.build_model(FakeEnsembl(), sym, None, p.min_dist + p.primer_region + 100)
     epb.annotate(m, ucsc if ucsc is not None else FakeUCSC(), p, log=lambda *_: None)
+    epb.fetch_paralogs(FakeEnsembl(), m, p, log=lambda *_: None)
     return m, epb.design_gene(m, p, "GRCh38")
 
 
@@ -234,8 +250,16 @@ def test_strict_mode_refuses_snps():
     a0 = amp(g0, "5")
     w_start, w_end = a0["target_start"] - 200, a0["target_start"] - 50
     uc = FakeUCSC(snps=[snp(x, 0.05) for x in range(w_start, w_end, 8)])
-    _, g = run("PLUSGENE", epb.Params(fallback=False), uc)
+    _, g = run("PLUSGENE", epb.Params(fallback=False, rescue=False), uc)
     assert any(f["label"] == "5" for f in g["failures"])
+    # with the rescue layouts on, strict still means clean: the pair found
+    # beyond the window has no SNP and no repeat under it
+    _, g = run("PLUSGENE", epb.Params(fallback=False), uc)
+    a = amp(g, "5")
+    b = a["pairs"][0]
+    assert a["tier"] == "clean" and a["layout"] == "close" and a["status"] == "CHECK"
+    assert not b["f_snps"] and not b["f_repeat"] and b["f_dist"] < 50
+    assert any("closer to the exon" in w for w in a["warnings"])
 
 
 def test_maf_threshold():
@@ -551,6 +575,122 @@ def test_segdups_are_reported_in_a_stable_order():
     assert a[0]["identity"] == 98.1, "highest identity first"
     assert [d["other"] for d in a[1:]] == ["chr22:301-400", "chr2:101-200"], \
         "ties broken by the locus string, not by UCSC's whim"
+
+
+# ---------------------------------------------------------------- rescue layouts
+def check_pair(m, b, p=None):
+    """Primers match the genome at the reported coordinates, product in range."""
+    p = p or epb.Params()
+    seq = genomic(b["start"], b["end"])
+    if m.strand == -1:
+        seq = rc(seq)
+    assert len(seq) == b["product"] and p.product_min <= b["product"] <= p.product_max
+    assert seq.startswith(b["f_seq"]) and seq.endswith(rc(b["r_seq"]))
+    assert b["amplicon"].upper() == seq
+
+
+def test_wide_window_rescue():
+    """Left window of exon 2 (3' end 50-200 bp out) entirely repeat: the pair
+    moves past it, still >= min_dist, still within the product range, and
+    the amplicon stays OK because nothing about it is degraded."""
+    rep = {"start": 7780, "end": 7955, "name": "AluY", "class": "SINE"}
+    _, g0 = run("PLUSGENE", epb.Params(rescue=False), FakeUCSC(repeats=[rep]))
+    assert any(f["label"] == "2" for f in g0["failures"])
+    m, g = run("PLUSGENE", ucsc=FakeUCSC(repeats=[rep]))
+    a = amp(g, "2")
+    b = a["pairs"][0]
+    assert a["layout"] == "wide" and a["status"] == "OK", a["warnings"]
+    assert b["f_dist"] > 200 and b["r_dist"] >= 50 and b["f_repeat"] == 0
+    check_pair(m, b)
+
+
+def test_close_rescue_keeps_the_floor_and_unique_3prime_ends():
+    """Repeat from 46 bp out on the left of exon 2: only a primer closer than
+    min_dist fits there. They stay >= min_dist_floor, keep min_unique_3p
+    unique bases at the 3' end, and the amplicon is flagged."""
+    reps = [{"start": 7400, "end": 7954, "name": "L1PA2", "class": "LINE"},
+            {"start": 8166, "end": 8290, "name": "AluSx", "class": "SINE"}]
+    p = epb.Params()
+    m, g = run("PLUSGENE", p, FakeUCSC(repeats=reps))
+    a = amp(g, "2")
+    assert a["layout"] == "close" and a["status"] == "CHECK"
+    assert any("closer to the exon" in w for w in a["warnings"])
+    for b in a["candidates"]:
+        check_pair(m, b)
+        assert p.min_dist_floor <= b["f_dist"] < p.min_dist and b["r_dist"] >= p.min_dist_floor
+        lo, hi = epb.local_amplicon(m, b)
+        assert epb.unique_3p(m, lo, lo + b["f_len"] - 1, True) >= p.min_unique_3p
+        assert epb.unique_3p(m, hi - b["r_len"] + 1, hi, False) >= p.min_unique_3p
+
+
+def test_split_rescue():
+    """210 bp of repeat on each side of exon 5's coding part: one amplicon
+    would exceed 500 bp and no primer fits near the exon, so the exon is cut
+    in two. Each fragment keeps its intronic primer >= min_dist out, its inner
+    primer lies inside the exon, and each inner primer plus read_margin is read
+    by the other fragment, so every coding base is covered."""
+    reps = [{"start": 19790, "end": 19999, "name": "AluSz", "class": "SINE"},
+            {"start": 20251, "end": 20460, "name": "AluSx", "class": "SINE"}]
+    p = epb.Params()
+    _, g0 = run("PLUSGENE", epb.Params(rescue=False), FakeUCSC(repeats=reps))
+    assert any(f["label"] == "5" for f in g0["failures"])
+    m, g = run("PLUSGENE", p, FakeUCSC(repeats=reps))
+    a, b = amp(g, "5a"), amp(g, "5b")
+    assert a["layout"] == b["layout"] == "split" and a["fragment"] == "1/2" and b["fragment"] == "2/2"
+    assert a["status"] == b["status"] == "CHECK" and any("split" in w for w in a["warnings"])
+    pa, pb = a["pairs"][0], b["pairs"][0]
+    check_pair(m, pa)
+    check_pair(m, pb)
+    assert pa["f_dist"] >= p.min_dist and pa["r_dist"] < 0          # F intronic, R inside the exon
+    assert pb["f_dist"] < 0 and pb["r_dist"] >= p.min_dist          # F inside the exon, R intronic
+    r_inner = pa["end"] - pa["r_len"] + 1                            # + strand: first base of 5a's R
+    f_inner = pb["start"] + pb["f_len"] - 1                          # last base of 5b's F
+    assert r_inner - f_inner >= p.read_margin
+    cds = set(range(20000, 20251))
+    assert cds <= set(range(a["target_start"], a["target_end"] + 1)) | set(range(b["target_start"], b["target_end"] + 1))
+    assert not any(f["label"] == "5" for f in g["failures"])
+
+
+def _segdup(chrom, strand="+"):
+    return {"start": SD_START, "end": SD_END, "other": f"chr{chrom}:1-{SD_END - SD_START + 1}", "identity": 99.0,
+            "other_chrom": f"chr{chrom}", "other_start": 1, "other_end": SD_END - SD_START + 1, "strand": strand}
+
+
+def test_identical_copy_is_reported_as_coamplified():
+    _, g = run("PLUSGENE", ucsc=FakeUCSC(segdups=[_segdup("7")]))
+    a = amp(g, "5")
+    b = a["pairs"][0]
+    assert b["paralog"]["checked"] and not b["paralog"]["specific"]
+    assert b["paralog"]["copies"][0]["f_mm3"] == [] and b["paralog"]["copies"][0]["r_mm3"] == []
+    assert a["layout"] == "standard"
+    assert any("likely co-amplified" in w for w in a["warnings"])
+
+
+def test_paralog_specific_primers_are_found_and_preferred():
+    """The copy differs at four bases near exon 5. Every ExonPrimer pair
+    matches the copy, so primers ending on a difference are searched for,
+    put first, and the amplicon says which primer discriminates."""
+    for chrom, strand in (("9", "+"), ("8", "-")):          # direct and inverted copy
+        m, g = run("PLUSGENE", ucsc=FakeUCSC(segdups=[_segdup(chrom, strand)]))
+        a = amp(g, "5")
+        b = a["pairs"][0]
+        check_pair(m, b)
+        assert a["layout"] == "paralog" and b["paralog"]["specific"], (chrom, b["paralog"])
+        f_end = b["start"] + b["f_len"] - 1
+        r_end = b["end"] - b["r_len"] + 1
+        assert f_end in PSV or r_end in PSV                   # a 3' end sits on a difference
+        c = b["paralog"]["copies"][0]
+        assert (c["f_mm3"] or [99])[0] == 1 or (c["r_mm3"] or [99])[0] == 1
+        assert any("Specific to this copy" in w for w in a["warnings"])
+        assert a["status"] == "CHECK"                          # still in a duplication
+        # the ExonPrimer pairs are kept behind it as alternatives
+        assert any(x.get("layout") == "standard" for x in a["candidates"])
+
+
+def test_paralog_comparison_can_be_turned_off():
+    _, g = run("PLUSGENE", epb.Params(paralog=False), FakeUCSC(segdups=[_segdup("9")]))
+    a = amp(g, "5")
+    assert a["layout"] == "standard" and "paralog" not in a["pairs"][0]
 
 
 if __name__ == "__main__":

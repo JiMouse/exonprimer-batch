@@ -34,4 +34,12 @@ upgrade or a tidy-up that moves either fails loudly instead of silently shifting
 primer coordinates against the genome, minimum distance, coverage of every coding base, SNP
 avoidance and the 3′-end rule, the MAF cut-off, repeat avoidance and the 5′-only fallback,
 segmental-duplication alerts, and that an off-target in-silico PCR product demotes a pair.
+The rescue layouts each have a test that builds the obstacle they exist for — a repeat over the
+whole 50–200 bp window (`wide`), repeat from 46 bp out (`close`, with the floor and the unique
+3′ bases), 210 bp of repeat on both sides of an exon (`split`, with coverage of every coding base
+and the read margin between the two inner primers). A synthetic duplicated copy on two other
+chromosomes, direct and inverted, with four single-base differences, checks that the comparison
+finds them, that a primer ending on one is put first and named in the warnings, that an
+identical copy is reported as co-amplified, and that `paralog=False` leaves the design untouched.
+The page test checks that the ΔTm preference never promotes a pair that matches the copy.
 

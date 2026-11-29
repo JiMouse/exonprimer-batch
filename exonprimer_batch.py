@@ -19,9 +19,15 @@ Wu & Munroe, Appl Bioinformatics 2006):
     repeat may touch the 5' part of a primer; then a SNP may sit outside the
     3'-terminal --snp-3prime bases. Every remaining SNP/repeat is reported.
   * High homology: targets in segmental duplications (UCSC genomicSuperDups)
-    are flagged, and, when isPcr and the genome .2bit are given, every
+    are flagged and their pairs compared with the duplicated copy; when every
+    pair matches the copy, primers whose 3' end sits on a difference from it
+    are searched for. When isPcr and the genome .2bit are given, every
     candidate pair is checked genome-wide by in-silico PCR; specific pairs
     are preferred and off-target products are reported.
+  * Rescue: a target the ExonPrimer layout cannot serve is retried with a
+    wider window, then with primers closer to the exon (--min-dist-floor),
+    then split into two amplicons with one primer inside the exon. Always
+    reported (layout column, warnings); --no-rescue turns it off.
 
 Usage:
   python exonprimer_batch.py genes.txt -o primers.xlsx --json-dir site/data \
@@ -33,6 +39,7 @@ genes.txt: one HGNC symbol per line; optionally a transcript ID after it
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import math
@@ -48,7 +55,7 @@ from urllib.parse import urlencode
 import primer3
 import requests
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 SERVERS = {
     "GRCh38": "https://rest.ensembl.org",
@@ -65,6 +72,14 @@ TIERS = {
     "clean": "no common SNP and no repeat under either primer",
     "repeat-5p": "a repeat overlaps the 5' part of a primer (3' end outside repeats)",
     "snp-5p": "a common SNP lies under a primer, outside its 3'-terminal bases",
+}
+LAYOUTS = {
+    "standard": "primer 3' ends min_dist to min_dist + primer_region bp into the intron (ExonPrimer)",
+    "wide": "rescue: 3' ends still at least min_dist bp into the intron, but beyond primer_region",
+    "close": "rescue: a 3' end closer to the exon than min_dist (down to min_dist_floor); "
+             "that splice site is read by one strand only",
+    "split": "rescue: the exon cut into two overlapping amplicons, each with one primer inside the exon",
+    "paralog": "a primer's 3'-terminal bases sit on a difference from the segmental-duplication copy",
 }
 
 
@@ -264,7 +279,11 @@ class UCSC(_Http):
     def segdups(self, chrom, start, end) -> list[dict]:
         out = [{"start": int(it["chromStart"]) + 1, "end": int(it["chromEnd"]),
                 "other": f'{it.get("otherChrom", "")}:{int(it.get("otherStart", 0)) + 1}-{it.get("otherEnd", "")}',
-                "identity": round(100 * float(it.get("fracMatch", 0)), 1)}
+                "identity": round(100 * float(it.get("fracMatch", 0)), 1),
+                # where the copy is, for the paralog comparison; "-" = inverted copy
+                "other_chrom": str(it.get("otherChrom", "")),
+                "other_start": int(it.get("otherStart", 0)) + 1, "other_end": int(it.get("otherEnd", 0) or 0),
+                "strand": it.get("strand", "+") or "+"}
                for it in self.track(SEGDUP_TRACK, chrom, start, end)]
         return sorted(out, key=lambda d: (-d["identity"], d["other"], d["start"]))
 
@@ -327,6 +346,15 @@ class Params:
     snp_3prime: int = 5         # never accept a SNP in this many 3'-terminal bases
     fallback: bool = True       # allow tiers repeat-5p / snp-5p when "clean" fails
     ispcr_max_size: int = 4000  # in-silico PCR: max product size considered
+    # rescue layouts, tried only when the ExonPrimer layout finds nothing
+    rescue: bool = True         # wide window, then primers closer to the exon, then exon split in two
+    min_dist_floor: int = 20    # closest a primer 3' end may come to the exon in the "close" layout
+    min_unique_3p: int = 12     # rescue layouts: unique (non-repeat) bases required at each 3' end
+    read_margin: int = 40       # split layout: bases a Sanger read needs after a primer before it is reliable
+    # segmental duplications: compare primers with the duplicated copy
+    paralog: bool = True        # check pairs against the copy; search primers ending on a difference
+    paralog_min_identity: float = 90.0  # only duplications at or above this identity are compared
+    paralog_3prime: int = 2     # a mismatch this close to a 3' end is taken to stop the copy amplifying
 
     def __post_init__(self):
         # Largest target that still fits in product_max with primers at
@@ -340,6 +368,8 @@ class Params:
                              f"with primers {self.min_dist} bp from the exon")
         if self.overlap >= self.max_target:
             raise ValueError("overlap must be smaller than max_target")
+        if not 0 <= self.min_dist_floor <= self.min_dist:
+            raise ValueError("min_dist_floor must be between 0 and min_dist")
 
     def primer3_global(self, relaxed: bool = False) -> dict:
         g = {
@@ -410,6 +440,7 @@ class GeneModel:
     annotated: dict = field(default_factory=dict)   # which annotations were loaded
     rep: bytearray = field(default_factory=bytearray)      # local repeat mask
     snp_at: dict = field(default_factory=dict)             # local pos -> [snp]
+    paralogs: dict = field(default_factory=dict)           # (t.lo, t.hi) -> [Paralog], see fetch_paralogs
 
     def to_local(self, g: int) -> int:
         return g - self.region_start if self.strand == 1 else self.region_end - g
@@ -659,12 +690,16 @@ def masked_template(m: GeneModel, w0: int, w1: int, tier: str) -> str:
 
 
 def design_target(m: GeneModel, t: Target, p: Params) -> dict:
+    """ExonPrimer layout first, exactly as before; the rescue layouts (wide
+    window, then primers closer to the exon) only when it finds nothing.
+    Splitting the exon in two is the last rescue and lives in design_gene,
+    because it turns one target into two amplicons."""
     w0 = max(0, t.lo - p.min_dist - p.primer_region)
     w1 = min(len(m.seq) - 1, t.hi + p.min_dist + p.primer_region)
     left_len = (t.lo - p.min_dist) - w0
     right_start = (t.hi + p.min_dist + 1) - w0
     right_len = (w1 + 1) - (t.hi + p.min_dist + 1)
-    result = {"pairs": [], "relaxed": False, "tier": "", "explain": ""}
+    result = {"pairs": [], "relaxed": False, "tier": "", "explain": "", "layout": "standard"}
     if left_len < p.size_min or right_len < p.size_min:
         result["explain"] = "not enough flanking sequence"
         return result
@@ -694,13 +729,345 @@ def design_target(m: GeneModel, t: Target, p: Params) -> dict:
                 pairs = pairs[:n_cand]
                 for k, b in enumerate(pairs, 1):
                     b["rank"] = k
+                    b["layout"] = "standard"
                 result.update(pairs=pairs, relaxed=relaxed, tier=tier)
                 return result
             if tier == "clean" and not relaxed:
                 result["explain"] = "; ".join(
                     f"{k.split('_')[1].lower()}: {res.get(k, '')}"
                     for k in ("PRIMER_LEFT_EXPLAIN", "PRIMER_RIGHT_EXPLAIN", "PRIMER_PAIR_EXPLAIN"))
+    if not p.rescue:
+        return result
+    # rescue 1: same distance rule, window as wide as the product range allows
+    # rescue 2: the 3' ends closer to the exon, 5 bp at a time, down to the floor
+    steps = [("wide", p.min_dist)] + [("close", d) for d in range(p.min_dist - 5, p.min_dist_floor - 1, -5)]
+    if steps[-1][1] != p.min_dist_floor and p.min_dist_floor < p.min_dist:
+        steps.append(("close", p.min_dist_floor))
+    for layout, d in steps:
+        found = search_pairs(m, t, p, left=("flank", d), right=("flank", d))
+        if found:
+            pairs, relaxed, tier = found
+            for b in pairs:
+                b["layout"] = layout
+            result.update(pairs=pairs, relaxed=relaxed, tier=tier, layout=layout)
+            return result
     return result
+
+
+# --------------------------------------------------------------------------
+# Rescue layouts and paralog-specific primers
+# --------------------------------------------------------------------------
+def unique_3p(m: GeneModel, lo: int, hi: int, three_prime_hi: bool) -> int:
+    """Non-repeat bases at the 3' end of a primer occupying local [lo, hi]."""
+    n = 0
+    for i in (range(hi, lo - 1, -1) if three_prime_hi else range(lo, hi + 1)):
+        if m.rep[i]:
+            break
+        n += 1
+    return n
+
+
+def search_pairs(m: GeneModel, t: Target, p: Params, left: tuple, right: tuple,
+                 force_left: int | None = None, force_right: int | None = None,
+                 product_min: int | None = None, n_cand: int | None = None):
+    """Primer3 with a free layout, over the masking tiers and relaxed settings.
+
+    left / right say where each primer may sit, in local coordinates:
+      ("flank", d)       3' end at least d bp outside the target, as far out as
+                         the product range allows;
+      ("span", a, b)     the whole primer inside local [a, b] (an inner primer
+                         of a split exon).
+    Every primer keeps at least min_unique_3p non-repeat bases at its 3' end.
+    Returns (pairs, relaxed, tier) for the first combination that works, or None.
+    """
+    reach = p.product_max
+    w0 = max(0, t.lo - reach)
+    w1 = min(len(m.seq) - 1, t.hi + reach)
+    if left[0] == "flank":
+        l_lo, l_hi = w0, t.lo - left[1] - 1
+    else:
+        l_lo, l_hi = max(w0, left[1]), min(w1, left[2])
+    if right[0] == "flank":
+        r_lo, r_hi = t.hi + right[1] + 1, w1
+    else:
+        r_lo, r_hi = max(w0, right[1]), min(w1, right[2])
+    if l_hi - l_lo + 1 < p.size_min or r_hi - r_lo + 1 < p.size_min:
+        return None
+    ok = [[l_lo - w0, l_hi - l_lo + 1, r_lo - w0, r_hi - r_lo + 1]]
+    min_prod = product_min or p.product_min
+    if min_prod > p.product_max:
+        return None
+    n_cand = n_cand or max(6, 2 * p.num_return)
+    tiers = list(TIERS) if p.fallback else ["clean"]
+    for relaxed in ([False, True] if p.relax else [False]):
+        for tier in tiers:
+            g = p.primer3_global(relaxed)
+            g["PRIMER_PRODUCT_SIZE_RANGE"] = [[min_prod, p.product_max]]
+            g["PRIMER_LOWERCASE_MASKING"] = 1
+            g["PRIMER_NUM_RETURN"] = 5 * n_cand
+            args = {"SEQUENCE_ID": f"{m.gene}_E{t.label}",
+                    "SEQUENCE_TEMPLATE": masked_template(m, w0, w1, tier),
+                    "SEQUENCE_PRIMER_PAIR_OK_REGION_LIST": ok}
+            if force_left is not None:
+                args["SEQUENCE_FORCE_LEFT_END"] = force_left - w0
+            if force_right is not None:
+                args["SEQUENCE_FORCE_RIGHT_END"] = force_right - w0
+            res = primer3.design_primers(args, g)
+            pairs = []
+            for i in range(res.get("PRIMER_PAIR_NUM_RETURNED", 0)):
+                ls, llen = res[f"PRIMER_LEFT_{i}"]
+                rs, rlen = res[f"PRIMER_RIGHT_{i}"]
+                f_lo, r_hi_ = w0 + ls, w0 + rs
+                if min(unique_3p(m, f_lo, f_lo + llen - 1, True),
+                       unique_3p(m, r_hi_ - rlen + 1, r_hi_, False)) < p.min_unique_3p:
+                    continue
+                b = pair_record(m, t, res, i, w0)
+                if tier == "snp-5p" and any(s["pos3"] <= p.snp_3prime for s in b["f_snps"] + b["r_snps"]):
+                    continue
+                pairs.append(b)
+                if len(pairs) == n_cand:
+                    break
+            if pairs:
+                for k, b in enumerate(pairs, 1):
+                    b["rank"] = k
+                return pairs, relaxed, tier
+    return None
+
+
+def design_split(m: GeneModel, t: Target, p: Params) -> list[dict] | None:
+    """Last rescue: two overlapping amplicons. Fragment 1 runs from an intronic
+    primer (at least min_dist out) to a primer inside the exon, fragment 2 from
+    a primer inside the exon to the other intron. Each inner primer, and the
+    read_margin bases a Sanger read needs after it, lies in the other fragment.
+    Returns [result1, result2] (design_target-shaped) or None."""
+    length = t.hi - t.lo + 1
+    if length < 2 * p.read_margin + p.size_min:
+        return None
+    n = 4 * max(6, 2 * p.num_return)
+    first = search_pairs(m, t, p, left=("flank", p.min_dist), right=("span", t.lo + p.read_margin, t.hi), n_cand=n)
+    second = search_pairs(m, t, p, left=("span", t.lo, t.hi - p.read_margin), right=("flank", p.min_dist), n_cand=n)
+    if not first or not second:
+        return None
+    best = None
+    for a in first[0]:
+        a_lo, a_hi = local_amplicon(m, a)
+        r_lo = a_hi - a["r_len"] + 1                       # 3' end of fragment 1's inner primer
+        for b in second[0]:
+            b_lo, _ = local_amplicon(m, b)
+            f_hi = b_lo + b["f_len"] - 1                   # 3' end of fragment 2's inner primer
+            if r_lo - f_hi < p.read_margin:
+                continue
+            score = a["penalty"] + b["penalty"]
+            if best is None or score < best[0]:
+                best = (score, a, b, r_lo, f_hi)
+    if best is None:
+        return None
+    _, a, b, r_lo, f_hi = best
+    out = []
+    for frag, (pr, lo, hi, found) in enumerate(((a, t.lo, r_lo - 1, first), (b, f_hi + 1, t.hi, second)), 1):
+        pr = dict(pr, rank=1, layout="split")
+        out.append({"pairs": [pr], "relaxed": found[1], "tier": found[2], "explain": "", "layout": "split",
+                    "lo": lo, "hi": hi})
+    return out
+
+
+def local_amplicon(m: GeneModel, b: dict) -> tuple[int, int]:
+    """Local [lo, hi] of a pair's product (F 5' end to R 5' end)."""
+    x, y = m.to_local(b["start"]), m.to_local(b["end"])
+    return (x, y) if x <= y else (y, x)
+
+
+class Paralog:
+    """The duplicated copy of a target's neighbourhood, aligned to it.
+
+    seq is the copy in the same orientation as the gene model, so position i
+    of the gene window lines up with seq[i + diagonal]. The diagonal comes from
+    exact 16-mers unique in both sequences, taken from the dominant diagonal so
+    a stray match in a shared Alu cannot drag the alignment; between two seeds
+    the nearer one is used, which follows small indels."""
+    K = 16
+
+    def __init__(self, m: GeneModel, locus: str, identity: float, seq: str, w_lo: int):
+        self.locus, self.identity, self.seq = locus, identity, seq.upper()
+        self.w_lo = w_lo
+        self.seeds: list[tuple[int, int]] = []
+
+    def align(self, m: GeneModel, a: int, b: int):
+        g = m.seq[a:b + 1].upper()
+        k = self.K
+
+        def index(s):
+            seen: dict[str, int] = {}
+            for i in range(len(s) - k + 1):
+                w = s[i:i + k]
+                seen[w] = -1 if w in seen else i
+            return seen
+
+        gi, pi = index(g), index(self.seq)
+        seeds = [(a + i, j - (a + i)) for w, i in gi.items() if i >= 0 and pi.get(w, -1) >= 0 for j in [pi[w]]]
+        if len(seeds) < 3:
+            self.seeds = []
+            return self
+        diags = sorted(d for _, d in seeds)
+        main = diags[len(diags) // 2]
+        self.seeds = sorted((i, d) for i, d in seeds if abs(d - main) <= 60)
+        self._pos = [i for i, _ in self.seeds]
+        return self
+
+    @property
+    def ok(self) -> bool:
+        return len(self.seeds) >= 3
+
+    def diag(self, i: int) -> int | None:
+        k = bisect.bisect_left(self._pos, i)
+        cand = [self.seeds[j] for j in (k - 1, k) if 0 <= j < len(self.seeds)]
+        if not cand:
+            return None
+        pos, d = min(cand, key=lambda s: abs(s[0] - i))
+        return d if abs(pos - i) <= 300 else None
+
+    def base(self, i: int) -> str | None:
+        d = self.diag(i)
+        if d is None or not 0 <= i + d < len(self.seq):
+            return None
+        return self.seq[i + d]
+
+    def mismatches(self, m: GeneModel, lo: int, hi: int, three_prime_hi: bool) -> list[int] | None:
+        """Positions (1 = 3'-terminal base) where a primer on local [lo, hi]
+        differs from the copy; None if the copy does not cover it."""
+        d = self.diag(hi if three_prime_hi else lo)
+        if d is None or lo + d < 0 or hi + d >= len(self.seq):
+            return None
+        out = []
+        for i in range(lo, hi + 1):
+            if m.seq[i].upper() != self.seq[i + d]:
+                out.append(hi - i + 1 if three_prime_hi else i - lo + 1)
+        return sorted(out)
+
+    def differences(self, m: GeneModel, a: int, b: int, flank: int = 6) -> set[int]:
+        """Single-base differences on local [a, b] with `flank` identical bases
+        on each side at the same diagonal (so indel edges are not counted)."""
+        out = set()
+        for i in range(a, b + 1):
+            d = self.diag(i)
+            if d is None or i - flank + d < 0 or i + flank + d >= len(self.seq) or i - flank < 0 or i + flank >= len(m.seq):
+                continue
+            if m.seq[i].upper() == self.seq[i + d]:
+                continue
+            g = m.seq[i - flank:i + flank + 1].upper()
+            c = self.seq[i - flank + d:i + flank + 1 + d]
+            if g[:flank] == c[:flank] and g[flank + 1:] == c[flank + 1:]:
+                out.add(i)
+        return out
+
+
+def paralog_window(m: GeneModel, t: Target, sd: dict, p: Params):
+    """Ensembl region of the copy matching the target's neighbourhood, or None.
+    Returns (region query string, local window lo, hi)."""
+    chrom = sd.get("other_chrom", "").replace("chr", "")
+    if chrom not in CHROMS or not sd.get("other_end"):
+        return None
+    reach = p.product_max + 50
+    a, b = max(0, t.lo - reach), min(len(m.seq) - 1, t.hi + reach)
+    g_mid = m.to_genomic((t.lo + t.hi) // 2)
+    off = g_mid - sd["start"]
+    inverted = sd.get("strand", "+") == "-"
+    o_mid = sd["other_end"] - off if inverted else sd["other_start"] + off
+    half = (b - a) // 2 + 2500                      # room for indels along the duplication
+    lo, hi = max(1, o_mid - half), o_mid + half
+    strand = -m.strand if inverted else m.strand
+    return f"{chrom}:{lo}..{hi}:{strand}", a, b
+
+
+def paralog_targets(m: GeneModel, p: Params):
+    """(target, segdup, region, window lo, window hi) for every comparison worth making."""
+    out = []
+    for t in make_targets(m, p):
+        g1, g2 = sorted((m.to_genomic(t.lo), m.to_genomic(t.hi)))
+        sds = [s for s in m.segdups if s["start"] <= g2 and s["end"] >= g1
+               and s["identity"] >= p.paralog_min_identity]
+        for sd in sds[:3]:
+            w = paralog_window(m, t, sd, p)
+            if w:
+                out.append((t, sd) + w)
+    return out
+
+
+def fetch_paralogs(ens, m: GeneModel, p: Params, batch: int = 50, log=print):
+    """Load the duplicated copies the gene's targets overlap (one POST per 50).
+    A copy that cannot be fetched or aligned is simply not compared; the
+    segmental-duplication warning still stands."""
+    m.paralogs = {}
+    if not p.paralog or ens is None or not m.segdups:
+        return
+    todo = paralog_targets(m, p)
+    regions = sorted({q for _, _, q, _, _ in todo})
+    got = {}
+    for i in range(0, len(regions), batch):
+        chunk = regions[i:i + batch]
+        try:
+            got.update(ens.sequences(chunk))
+        except Exception as ex:
+            log(f"    warning: {m.gene} paralog sequence not loaded ({ex})")
+    for t, sd, q, a, b in todo:
+        if not got.get(q):
+            continue
+        pa = Paralog(m, sd["other"], sd["identity"], got[q], a).align(m, a, b)
+        if pa.ok:
+            m.paralogs.setdefault((t.lo, t.hi), []).append(pa)
+
+
+def paralog_check(m: GeneModel, b: dict, paras: list, p: Params) -> dict:
+    """Does the pair also match the copy? A mismatch within paralog_3prime
+    bases of either 3' end counts as stopping the copy from amplifying."""
+    a_lo, a_hi = local_amplicon(m, b)
+    f = (a_lo, a_lo + b["f_len"] - 1)
+    r = (a_hi - b["r_len"] + 1, a_hi)
+    copies, specific = [], True
+    for pa in paras:
+        fm, rm = pa.mismatches(m, *f, True), pa.mismatches(m, *r, False)
+        stops = any(x <= p.paralog_3prime for x in (fm or []) + (rm or [])) or fm is None or rm is None
+        specific = specific and stops
+        copies.append({"locus": pa.locus, "identity": pa.identity, "f_mm3": fm, "r_mm3": rm, "specific": stops})
+    return {"checked": True, "specific": specific, "copies": copies}
+
+
+def design_paralog_specific(m: GeneModel, t: Target, p: Params, paras: list) -> list[dict]:
+    """Pairs with one primer whose 3' end sits on a base that differs in every
+    duplicated copy. The partner keeps min_dist if it can, else comes down to
+    min_dist_floor. Nearest differences are tried first."""
+    reach = p.product_max
+    a, b = max(0, t.lo - reach), min(len(m.seq) - 1, t.hi + reach)
+    diff = None
+    for pa in paras:
+        d = pa.differences(m, a, b)
+        diff = d if diff is None else diff & d
+    diff = {i for i in (diff or ()) if not m.rep[i] and i not in m.snp_at}
+    left = sorted((i for i in diff if i <= t.lo - p.min_dist_floor - 1), reverse=True)[:6]
+    right = sorted(i for i in diff if i >= t.hi + p.min_dist_floor + 1)[:6]
+    found = []
+    for side, cands in (("F", left), ("R", right)):
+        for i in cands:
+            for d in dict.fromkeys((p.min_dist, p.min_dist_floor)):
+                if side == "F":
+                    r = search_pairs(m, t, p, left=("flank", t.lo - i - 1), right=("flank", d), force_left=i, n_cand=2)
+                else:
+                    r = search_pairs(m, t, p, left=("flank", d), right=("flank", i - t.hi - 1), force_right=i, n_cand=2)
+                if r:
+                    for x in r[0]:
+                        x.update(layout="paralog", _relaxed=r[1], _tier=r[2])
+                        found.append(x)
+                    break
+    found = [x for x in found if paralog_check(m, x, paras, p)["specific"]]
+    # a pair keeping min_dist on both sides first, then the least penalised
+    found.sort(key=lambda x: (min(x["f_dist"], x["r_dist"]) < p.min_dist, x["penalty"]))
+    seen, out = set(), []
+    for x in found:
+        key = (x["f_seq"], x["r_seq"])
+        if key not in seen:
+            seen.add(key)
+            out.append(x)
+    return out[:max(6, 2 * p.num_return)]
 
 
 def primer_features(m: GeneModel, lo: int, hi: int, three_prime_hi: bool) -> tuple[list, int, list]:
@@ -765,15 +1132,47 @@ def pair_record(m: GeneModel, t: Target, res: dict, i: int, w0: int) -> dict:
 # --------------------------------------------------------------------------
 def design_gene(m: GeneModel, p: Params, assembly: str) -> dict:
     amplicons, failures = [], []
-    for t in make_targets(m, p):
-        r = design_target(m, t, p)
-        tg1, tg2 = sorted((m.to_genomic(t.lo), m.to_genomic(t.hi)))
+
+    def record(t, r, label, fragment, lo, hi):
+        tg1, tg2 = sorted((m.to_genomic(lo), m.to_genomic(hi)))
         sd = [s for s in m.segdups if s["start"] <= tg2 and s["end"] >= tg1]
-        rec = {"label": t.label, "exons": t.exons, "fragment": t.fragment,
-               "target_start": tg1, "target_end": tg2, "target_len": t.hi - t.lo + 1,
-               "relaxed": r["relaxed"], "tier": r["tier"], "candidates": r["pairs"],
+        rec = {"label": label, "exons": t.exons, "fragment": fragment,
+               "target_start": tg1, "target_end": tg2, "target_len": hi - lo + 1,
+               "relaxed": r["relaxed"], "tier": r["tier"], "layout": r.get("layout", "standard"),
+               "candidates": r["pairs"],
                "segdups": sorted({(s["other"], s["identity"]) for s in sd}, key=lambda x: -x[1])}
         rec["segdups"] = [{"other": o, "identity": i} for o, i in rec["segdups"]]
+        return rec
+
+    for t in make_targets(m, p):
+        r = design_target(m, t, p)
+        paras = m.paralogs.get((t.lo, t.hi)) if p.paralog else None
+        if paras:
+            for b in r["pairs"]:
+                b["paralog"] = paralog_check(m, b, paras, p)
+            if not any(b["paralog"]["specific"] for b in r["pairs"]):
+                extra = design_paralog_specific(m, t, p, paras)
+                if extra:
+                    for b in extra:
+                        b["paralog"] = paralog_check(m, b, paras, p)
+                    best = extra[0]
+                    r = dict(r, relaxed=best["_relaxed"], tier=best["_tier"], layout="paralog")
+                    r["pairs"] = extra + r["pairs"]
+                    for k, b in enumerate(r["pairs"], 1):
+                        b["rank"] = k
+                        b.pop("_relaxed", None)
+                        b.pop("_tier", None)
+        if not r["pairs"] and p.rescue and not t.fragment:
+            split = design_split(m, t, p)
+            if split:
+                for k, part in enumerate(split, 1):
+                    if paras:
+                        for b in part["pairs"]:
+                            b["paralog"] = paralog_check(m, b, paras, p)
+                    amplicons.append(record(t, part, f"{t.label}{'ab'[k - 1]}", f"{k}/2",
+                                            part["lo"], part["hi"]))
+                continue
+        rec = record(t, r, t.label, t.fragment, t.lo, t.hi)
         if r["pairs"]:
             amplicons.append(rec)
         else:
@@ -793,14 +1192,41 @@ def design_gene(m: GeneModel, p: Params, assembly: str) -> dict:
 def finalize_gene(g: dict, p: Params):
     """Rank pairs (specific first), keep num_return, write status/warnings."""
     for a in g["amplicons"]:
-        cands = sorted(a["candidates"], key=lambda b: (bool(b["ispcr"].get("off_target")), b["rank"]))
+        # specific first: no off-target in-silico PCR product, then (in a
+        # segmental duplication) a pair that does not also match the copy
+        cands = sorted(a["candidates"], key=lambda b: (bool(b["ispcr"].get("off_target")),
+                                                        not b.get("paralog", {"specific": True})["specific"],
+                                                        b["rank"]))
         a["pairs"] = [dict(b, rank=k) for k, b in enumerate(cands[:p.num_return], 1)]
-        a["warnings"] = amplicon_warnings(g, a)
+        a["layout"] = a["pairs"][0].get("layout", a.get("layout", "standard"))
+        a["warnings"] = amplicon_warnings(g, a, p)
         a["status"] = "OK" if not a["warnings"] else "CHECK"
 
 
-def amplicon_warnings(g: dict, a: dict) -> list[str]:
+def amplicon_warnings(g: dict, a: dict, p: Params | None = None) -> list[str]:
     b, w = a["pairs"][0], []
+    min_dist = p.min_dist if p else Params.min_dist
+    layout = b.get("layout", "standard")
+    if layout == "split":
+        w.append(f"Exon split in two amplicons (rescue, fragment {a['fragment']}): one primer sits inside the "
+                 "exon; the other fragment reads the sequence under it")
+    close = [f"{side} 3' end {dist} bp" for side, dist in (("F", b["f_dist"]), ("R", b["r_dist"]))
+             if 0 <= dist < min_dist]
+    if close:
+        w.append(f"Primer closer to the exon than {min_dist} bp ({', '.join(close)}): "
+                 "that splice site is read by one strand only")
+    par = b.get("paralog")
+    if par and par.get("checked"):
+        for c in par["copies"]:
+            if not c["specific"]:
+                w.append(f"Primers match the duplicated copy {c['locus']} at their 3' ends: "
+                         "it is likely co-amplified")
+            else:
+                ends = [f"{side} primer {mm[0]} nt from its 3' end" for side, mm in (("F", c["f_mm3"]), ("R", c["r_mm3"]))
+                        if mm and mm[0] <= (p.paralog_3prime if p else Params.paralog_3prime)]
+                if ends:
+                    w.append(f"Specific to this copy, not {c['locus']}: mismatch with the copy at the "
+                             + " and ".join(ends) + " - double peaks at the known differences mean co-amplification")
     for side in ("f", "r"):
         for s in b[f"{side}_snps"]:
             maf = f'MAF {s["maf"]:.2f}' if s["maf"] is not None else "common"
@@ -975,7 +1401,8 @@ def write_excel(results: list[dict], errors: list[dict], p: Params, path: str, a
                        name + "R", b["r_seq"], b["r_len"], b["r_tm"], b["r_tm_ucsc"], b["r_gc"],
                        b["d_tm"],
                        b["product"], b["f_dist"], b["r_dist"], b["chrom"], b["start"], b["end"], a["target_len"],
-                       a["tier"] + (" (relaxed)" if a["relaxed"] else ""),
+                       a["tier"] + (" (relaxed)" if a["relaxed"] else "")
+                       + (f' · {a["layout"]}' if a.get("layout", "standard") != "standard" else ""),
                        snp_text(b["f_snps"]), snp_text(b["r_snps"]),
                        f'{b["f_repeat"]}/{b["r_repeat"]}' if (b["f_repeat"] or b["r_repeat"]) else "",
                        "; ".join(f'{s["identity"]}% {s["other"]}' for s in a["segdups"][:3]),
@@ -1056,6 +1483,14 @@ def write_excel(results: list[dict], errors: list[dict], p: Params, path: str, a
         "snp_3prime": "A SNP is never accepted within this many bases of a primer's 3' end",
         "fallback": "Allow tiers repeat-5p and snp-5p when no clean pair exists (always reported)",
         "ispcr_max_size": "In-silico PCR: largest product considered (bp)",
+        "rescue": "When the ExonPrimer layout finds nothing: widen the window, then bring primers closer "
+                  "to the exon, then split the exon in two (always reported, status Check except 'wide')",
+        "min_dist_floor": "Closest a primer 3' end may come to the exon in the 'close' rescue (bp)",
+        "min_unique_3p": "Rescue layouts: non-repeat bases required at each primer's 3' end",
+        "read_margin": "Split rescue: bases a Sanger read needs after a primer before it is reliable",
+        "paralog": "Compare pairs with the segmental-duplication copy; search primers whose 3' end sits on a difference",
+        "paralog_min_identity": "Duplications at or above this identity are compared (%)",
+        "paralog_3prime": "A mismatch with the copy within this many 3' bases is taken to stop it amplifying",
     }
     ws6.append(["Assembly", assembly, "Genome build used for coordinates (Ensembl REST)"])
     ws6.append(["Transcript choice", "MANE Select", "Falls back to Ensembl canonical; overridable in the gene list"])
@@ -1066,6 +1501,8 @@ def write_excel(results: list[dict], errors: list[dict], p: Params, path: str, a
         ws6.append([k, str(v), meaning.get(k, "Primer3 setting")])
     for k, v in TIERS.items():
         ws6.append([f"Tier: {k}", "", v])
+    for k, v in LAYOUTS.items():
+        ws6.append([f"Layout: {k}", "", v])
     ws6.append(["Status OK", "", "Clean tier, normal settings, no segmental duplication, no off-target product"])
     ws6.append(["Generated", time.strftime("%Y-%m-%d %H:%M"),
                 f"exonprimer_batch.py v{__version__}, primer3-py {primer3.__version__}"])
@@ -1088,7 +1525,7 @@ def write_json(results, errors, p: Params, out_dir: str, assembly: str, ispcr_ra
                       "chrom": g["chrom"], "amplicons": len(st), "ok": st.count("OK"),
                       "check": st.count("CHECK"), "failures": len(g["failures"])})
     meta = {"assembly": assembly, "ucsc_db": UCSC_DB[assembly], "generated": time.strftime("%Y-%m-%d"),
-            "version": __version__, "params": vars(p), "ispcr": ispcr_ran, "tiers": TIERS,
+            "version": __version__, "params": vars(p), "ispcr": ispcr_ran, "tiers": TIERS, "layouts": LAYOUTS,
             "genes": index, "errors": errors}
     (d / "index.json").write_text(json.dumps(meta, indent=1))
 
@@ -1114,6 +1551,10 @@ def main(argv=None, ensembl=None, ucsc=None):
     g1.add_argument("--overlap", type=int, default=d.overlap)
     g1.add_argument("--no-combine", action="store_true", help="one amplicon per exon, never combine")
     g1.add_argument("--target", choices=["coding", "full"], default=d.target)
+    g1.add_argument("--no-rescue", action="store_true",
+                    help="never leave the ExonPrimer layout: no wider window, no closer primers, no exon split")
+    g1.add_argument("--min-dist-floor", type=int, default=d.min_dist_floor,
+                    help="rescue: closest a primer 3' end may come to the exon (default 20)")
     g2 = ap.add_argument_group("Primer3")
     g2.add_argument("--tm", type=float, nargs=3, metavar=("MIN", "OPT", "MAX"), default=[d.tm_min, d.tm_opt, d.tm_max])
     g2.add_argument("--size", type=int, nargs=3, metavar=("MIN", "OPT", "MAX"), default=[d.size_min, d.size_opt, d.size_max])
@@ -1140,6 +1581,8 @@ def main(argv=None, ensembl=None, ucsc=None):
                     help="never use the UCSC MANE track; ask Ensembl per gene (slow)")
     g3.add_argument("--seq-batch", type=int, default=50,
                     help="regions per Ensembl POST sequence request (max 50)")
+    g3.add_argument("--no-paralog", action="store_true",
+                    help="do not compare primers with segmental-duplication copies")
     g3.add_argument("--ispcr", help="path to UCSC isPcr executable (genome-wide specificity check)")
     g3.add_argument("--genome-2bit", help="genome .2bit for isPcr (hg38.2bit / hg19.2bit)")
     g3.add_argument("--ispcr-max-size", type=int, default=d.ispcr_max_size)
@@ -1153,7 +1596,8 @@ def main(argv=None, ensembl=None, ucsc=None):
                    gc_clamp=a.gc_clamp, num_return=a.alternatives, relax=not a.no_relax, snp_maf=a.snp_maf,
                    snp_3prime=a.snp_3prime, fallback=not a.strict, ispcr_max_size=a.ispcr_max_size,
                    max_tm_diff=a.max_tm_diff, wt_tm_diff=a.wt_tm_diff,
-                   salt_mono=a.salt[0], salt_div=a.salt[1], dntp=a.salt[2], dna_conc=a.salt[3])
+                   salt_mono=a.salt[0], salt_div=a.salt[1], dntp=a.salt[2], dna_conc=a.salt[3],
+                   rescue=not a.no_rescue, min_dist_floor=a.min_dist_floor, paralog=not a.no_paralog)
     except ValueError as ex:
         ap.error(str(ex))
     if bool(a.ispcr) != bool(a.genome_2bit):
@@ -1204,6 +1648,7 @@ def main(argv=None, ensembl=None, ucsc=None):
     for i, (sym, m) in enumerate(models, 1):
         try:
             annotate(m, None if a.no_ucsc else ucsc, p, log)
+            fetch_paralogs(ens, m, p, a.seq_batch, log)
             g = design_gene(m, p, a.assembly)
             g["n_snps"] = len(m.snps)
             results.append(g)
