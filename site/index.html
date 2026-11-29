@@ -137,7 +137,7 @@ async function init(){
   $('#genelist').innerHTML = META.genes.map(g=>`<option value="${esc(g.gene)}">${esc(g.transcript)}${g.refseq?' · '+esc(g.refseq):''}</option>`).join('');
   const p = META.params;
   $('#note').innerHTML = `Primers designed with Primer3 following the ExonPrimer approach: primer 3′ ends ≥ ${p.min_dist} bp from the exon/intron boundary, within a ${p.primer_region}-bp window; PCR products ${p.product_min}–${p.product_max} bp; exons too long for one product (targets over ${p.max_target} bp) get several overlapping primer pairs (${p.overlap}-bp overlap)${p.combine?'; exons with short introns combined':''}. Tm ${p.tm_min}–${p.tm_max} °C (opt ${p.tm_opt}), length ${p.size_min}–${p.size_max} nt. Target = ${p.target==='coding'?'coding part of each exon':'whole exon'}. Transcript: MANE Select (else Ensembl canonical).<br>
-  <b>Safeguards.</b> Common SNPs (dbSNP 155, MAF ≥ ${p.snp_maf}) and repeats (RepeatMasker) are masked before design. Tiers: <i>clean</i> = no SNP and no repeat under primers; <i>repeat-5p</i> = repeat only in the 5′ part of a primer; <i>snp-5p</i> = SNP present but never in the last ${p.snp_3prime} bases. Targets in segmental duplications are flagged. ${META.ispcr ? 'Every candidate pair was checked genome-wide by in-silico PCR (isPcr); specific pairs are preferred.' : 'Genome-wide in-silico PCR was <b>not</b> run for this build — use the UCSC link.'}
+  <b>Safeguards.</b> Common SNPs (dbSNP 155, MAF ≥ ${p.snp_maf}) and repeats (RepeatMasker) are masked before design. Tiers: <i>clean</i> = no SNP and no repeat under primers; <i>repeat-5p</i> = repeat only in the 5′ part of a primer; <i>snp-5p</i> = SNP present but never in the last ${p.snp_3prime} bases. Targets in segmental duplications are flagged${p.paralog?' and their primers compared with the duplicated copy; when every pair matches it, primers whose 3′ end sits on a difference from the copy are preferred (layout <i>paralog</i>)':''}. ${p.rescue?`When the ExonPrimer layout finds nothing, the target is retried with a wider window (<i>wide</i>), then with primers closer to the exon, down to ${p.min_dist_floor} bp (<i>close</i>), then split into two amplicons with one primer inside the exon (<i>split</i>); all but <i>wide</i> are marked Check. `:''}${META.ispcr ? 'Every candidate pair was checked genome-wide by in-silico PCR (isPcr); specific pairs are preferred.' : 'Genome-wide in-silico PCR was <b>not</b> run for this build — use the UCSC link.'}
   <b>OK</b> = clean tier, normal settings, no homology alert, no off-target product; <b>Check</b> = see the listed warnings.<br>
   <b>Tm.</b> Primer3's nearest-neighbour Tm (SantaLucia 1998) under PCR conditions: ${p.salt_mono!=null?p.salt_mono:50}&nbsp;mM&nbsp;Na⁺,
   ${p.salt_div!=null?p.salt_div:1.5}&nbsp;mM&nbsp;Mg²⁺, ${p.dntp!=null?p.dntp:0.6}&nbsp;mM&nbsp;dNTP, ${p.dna_conc!=null?p.dna_conc:50}&nbsp;nM primer.
@@ -252,10 +252,13 @@ function ispcrRank(p){
 function orderedPairs(a){
   const ps = (a && a.pairs) || [];
   if(!PREF_MATCHED || ps.length < 2 || dTm(ps[0]) <= DTM_LIMIT) return ps;
-  const floor = ispcrRank(ps[0]);
-  const good = ps.filter(p=>dTm(p) <= DTM_LIMIT && ispcrRank(p) >= floor);
+  const floor = ispcrRank(ps[0]), pfloor = paralogRank(ps[0]);
+  const good = ps.filter(p=>dTm(p) <= DTM_LIMIT && ispcrRank(p) >= floor && paralogRank(p) >= pfloor);
   return good.length ? good.concat(ps.filter(p=>!good.includes(p))) : ps;
 }
+/* 1 unless the pair was compared with a segmental-duplication copy and matches it:
+   a Tm preference must never trade a copy-specific pair for one that co-amplifies. */
+function paralogRank(p){ return p && p.paralog && p.paralog.checked && !p.paralog.specific ? 0 : 1; }
 function bestPair(a){ return orderedPairs(a)[0]; }
 /* True when the preference actually moved a different pair to the front. */
 function reordered(a){
@@ -761,7 +764,7 @@ function renderAmp(gene, a){
     : '';
   return `<div class="panel amp">
     <h3>${esc(name)}${a.status==='OK'?'<span class="pill ok">OK</span>':'<span class="pill check">Check</span>'}</h3>
-    <div class="sub">${span}${frag} · target ${fmt(a.target_len)} bp (${esc(META.params.target==='coding'?'coding part':'whole exon')}) · tier <i>${esc(a.tier)}</i>${a.relaxed?' (relaxed)':''}</div>
+    <div class="sub">${span}${frag} · target ${fmt(a.target_len)} bp (${esc(META.params.target==='coding'?'coding part':'whole exon')}) · tier <i>${esc(a.tier)}</i>${a.relaxed?' (relaxed)':''}${a.layout&&a.layout!=='standard'?` · layout <i title="${esc((META.layouts||{})[a.layout]||'')}">${esc(a.layout)}</i>`:''}</div>
     ${a.warnings.length||swapped?`<ul class="warns">${swapped}${a.warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>`:''}
     <div class="table-scroll"><table>
       <tr><th></th><th>Name</th><th>Sequence 5′→3′</th><th>Len</th><th title="Nearest-neighbour Tm under PCR conditions, with Mg²⁺">Tm °C</th>${hasUcsc?'<th title="What UCSC in-silico PCR prints for the same oligo: the older Breslauer/Rychlik 1990 tables (Primer3 PRIMER_TM_FORMULA=0), 50 mM Na⁺ and no Mg²⁺">Tm UCSC</th>':''}<th>GC %</th><th></th></tr>

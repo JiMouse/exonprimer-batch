@@ -244,6 +244,17 @@ ok(api.bestPair(risky).rank === 1,
 ok(api.orderedPairs(risky).length === risky.pairs.length, 'and it is still listed');
 api.setPref(false);
 
+/* ... nor specificity against a segmental-duplication copy. */
+const dup = JSON.parse(JSON.stringify(PLUSG)).amplicons[0];
+dup.pairs[0].paralog = {checked:true, specific:true, copies:[]};
+dup.pairs[1].paralog = {checked:true, specific:false, copies:[]};
+api.setPref(true);
+ok(api.bestPair(dup).rank === 1,
+   'a matched alternative that also matches the duplicated copy is not promoted over a copy-specific pair');
+dup.pairs[1].paralog.specific = true;
+ok(api.bestPair(dup).rank === 2, 'a copy-specific matched alternative still is');
+api.setPref(false);
+
 /* A matched rank 1 must never be displaced. */
 const good = JSON.parse(JSON.stringify(PLUSG)).amplicons[0];
 good.pairs[0].f_tm = 60; good.pairs[0].r_tm = 60; good.pairs[0].d_tm = 0;
