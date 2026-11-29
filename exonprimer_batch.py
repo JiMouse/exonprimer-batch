@@ -10,7 +10,7 @@ Wu & Munroe, Appl Bioinformatics 2006):
   * Each coding exon is a PCR target. Primers sit in the flanking sequence,
     at least --min-dist bp from the exon/intron boundary, within a
     --primer-region bp window beyond that.
-  * PCR products are 200-500 bp by default (--product). Exons separated by
+  * PCR products are 200-550 bp by default (--product). Exons separated by
     a small intron are combined when they fit; exons too long for one
     product are split into overlapping fragments, each with its own pair.
   * Common SNPs (dbSNP 155 "Common", 1000 Genomes MAF >= 1%, UCSC) and
@@ -314,7 +314,7 @@ class Params:
     min_dist: int = 50
     primer_region: int = 150
     product_min: int = 200      # PCR product length range (bp)
-    product_max: int = 500
+    product_max: int = 550
     max_target: int = 0         # 0 = derived from product_max (see __post_init__)
     overlap: int = 50
     combine: bool = True
@@ -1545,7 +1545,7 @@ def main(argv=None, ensembl=None, ucsc=None):
     g1.add_argument("--min-dist", type=int, default=d.min_dist)
     g1.add_argument("--primer-region", type=int, default=d.primer_region)
     g1.add_argument("--product", type=int, nargs=2, metavar=("MIN", "MAX"), default=[d.product_min, d.product_max],
-                    help="PCR product length range in bp (default 200 500)")
+                    help="PCR product length range in bp (default 200 550)")
     g1.add_argument("--max-target", type=int, default=0,
                     help="split targets above this size (default: derived from the product range)")
     g1.add_argument("--overlap", type=int, default=d.overlap)

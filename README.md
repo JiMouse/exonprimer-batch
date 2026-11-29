@@ -37,7 +37,7 @@ For each gene in `genes.txt`:
 - exon structure from the **MANE Select** transcript (UCSC `mane` track, Ensembl only for what
   the track cannot answer);
 - each **coding exon** is a target, with primer 3′ ends at least 50 bp into the flanking intron;
-- products **200–500 bp** — exons separated by a short intron are merged into one amplicon
+- products **200–550 bp** — exons separated by a short intron are merged into one amplicon
   (`E2-3`), exons too long for one product are split into overlapping fragments (`E9a`, `E9b`);
 - Primer3 at Tm 57–63 °C (opt 60), 18–27 nt, GC 30–70 %, the two primers matched to within 2 °C;
 - common SNPs (UCSC `dbSnp155Common`, MAF ≥ 1 %) and repeats are masked **before** design;
