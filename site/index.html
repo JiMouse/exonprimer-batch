@@ -216,6 +216,7 @@ function renderGene(gene, exNum){
     : `${gene.gene}: every amplicon is already within ${DTM_LIMIT} °C`;
   $('#copyGene').onclick = ()=>copy(geneTSV(gene), `${gene.gene} primers`);
   document.querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>copy(b.dataset.copy, b.dataset.what));
+  document.querySelectorAll('[data-pair]').forEach(b=>b.onclick=()=>copyPair(b));
 }
 
 /* ---------- matched-pair preference (A2/A3) ------------------------------
@@ -796,8 +797,8 @@ function renderAmp(gene, a){
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
       <a class="btn" target="_blank" rel="noopener" href="${ucscUrl(b.f_seq,b.r_seq)}">UCSC in-silico PCR</a>
       <a class="btn" target="_blank" rel="noopener" href="${ucscBrowser(b.chrom,b.start,b.end)}">View in UCSC browser</a>
-      <button class="btn" data-copy="${esc(name)}F\t${b.f_seq}\n${esc(name)}R\t${b.r_seq}" data-what="Primer pair">Copy pair</button>
-      <button class="btn" data-copy="${b.amplicon}" data-what="Amplicon">Copy amplicon</button>
+      <button class="btn" data-pair="${esc(pairRow(gene,a,b))}" data-chrom="${esc(b.chrom)}" data-start="${b.start}" data-end="${b.end}"
+        title="One line for the primer sheet: F name, F sequence, R name, R sequence, gene, position hg19 (looked up at Ensembl on click), position hg38, size, mean Tm">Copy pair</button>
       <button class="btn" data-copy="${esc(orderPair(gene,a,b))}" data-what="Order rows"
         title="Two lines for the synthesis order sheet: name, sequence, length, empty PCR-control cell, ${esc(ORDER_SCALE)}, ${esc(ORDER_PURIF)}, ${esc(ORDER_FORMAT)}">Copy order rows</button>
     </div>
@@ -846,6 +847,55 @@ function orderName(gene, a, dir){ return `${gene.gene}-E${a.label}-${dir}`; }
 function orderRow(name, seq){ return [name, seq, seq.length, '', ORDER_SCALE, ORDER_PURIF, ORDER_FORMAT].join('\t'); }
 function orderPair(gene, a, b){
   return orderRow(orderName(gene,a,'F'), b.f_seq) + '\n' + orderRow(orderName(gene,a,'R'), b.r_seq);
+}
+/* ---------- primer sheet row ---------------------------------------------
+   One tab-separated line in the column order of the lab's primer sheet:
+   F name, F sequence, R name, R sequence, gene, position hg19, position hg38
+   (chrN:start+end, the whole amplicon), size in bp, mean primer Tm rounded.
+   The data are GRCh38 only, so hg19 is filled in on click by Ensembl's
+   assembly mapping; {hg19} marks its place until then.                    */
+function pairRow(gene, a, b){
+  return [orderName(gene,a,'F'), b.f_seq, orderName(gene,a,'R'), b.r_seq, gene.gene,
+          '{hg19}', `chr${b.chrom}:${b.start}+${b.end}`, b.product,
+          Math.round((b.f_tm + b.r_tm) / 2)].join('\t');
+}
+const HG19 = {};
+/* hg38 -> hg19 for one interval, as "chrN:start+end", or '' when Ensembl
+   is unreachable or the region does not map in one piece. Never rejects.  */
+async function hg19Of(chrom, start, end){
+  const key = `${chrom}:${start}-${end}`;
+  if(key in HG19) return HG19[key];
+  const c = String(chrom).replace(/^chr/i,'').replace(/^M$/i,'MT');
+  const ctl = typeof AbortController!=='undefined' ? new AbortController() : null;
+  const timer = ctl && setTimeout(()=>ctl.abort(), 6000);
+  try{
+    const r = await fetch(`https://rest.ensembl.org/map/human/GRCh38/${c}:${start}..${end}:1/GRCh37?content-type=application/json`,
+                          ctl ? {signal: ctl.signal} : undefined);
+    if(r.ok === false) return '';
+    const m = ((await r.json()).mappings || []).map(x=>x.mapped).filter(Boolean);
+    let out = '';
+    // One piece on one chromosome, same length: anything else needs a human look.
+    if(m.length === 1 && m[0].end - m[0].start === end - start){
+      const n = String(m[0].seq_region_name).replace(/^MT$/,'M');
+      out = `chr${n}:${m[0].start}+${m[0].end}`;
+    }
+    return HG19[key] = out;
+  }catch(e){ return ''; }
+  finally{ if(timer) clearTimeout(timer); }
+}
+function copyPair(btn){
+  const d = btn.dataset;
+  let missing = false;
+  const text = hg19Of(d.chrom, +d.start, +d.end).then(h=>{ missing = !h; return d.pair.replace('{hg19}', h); });
+  const done = ()=>toast(missing ? 'Pair copied (hg19 not found, cell left empty)' : 'Pair copied');
+  const plain = ()=>text.then(t=>navigator.clipboard.writeText(t)).then(done).catch(()=>toast('Copy failed'));
+  // A ClipboardItem holding a promise keeps the click's permission across
+  // the Ensembl request (Safari needs this); otherwise write when it returns.
+  try{
+    if(typeof ClipboardItem==='undefined' || !navigator.clipboard.write) return plain();
+    navigator.clipboard.write([new ClipboardItem({'text/plain': text.then(t=>new Blob([t],{type:'text/plain'}))})])
+      .then(done).catch(plain);
+  }catch(e){ plain(); }
 }
 function geneTSV(gene){
   const rows = [['Name','Sequence','Exon','Product_bp','Tm','dTm_pair','Amplicon']];

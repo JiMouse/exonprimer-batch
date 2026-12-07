@@ -118,8 +118,18 @@ globalThis.fetch = async u => {
       return {ok:true, json: async () => ({ncbiRefSeqCurated:[UCSC_ROW]})};
     return {ok:true, json: async () => ({})};
   }
+  if(u.startsWith('https://rest.ensembl.org/map/human/GRCh38/')){
+    ensemblCalls++;
+    if(u.includes('/7:1950..2059:1/'))
+      return {ok:true, json: async () => ({mappings:[{mapped:{seq_region_name:'7', start:11950, end:12059}}]})};
+    if(u.includes('/7:1..500:1/'))   // maps in two pieces: not trusted
+      return {ok:true, json: async () => ({mappings:[{mapped:{seq_region_name:'7', start:1, end:200}},
+                                                     {mapped:{seq_region_name:'7', start:900, end:1199}}]})};
+    throw new Error('network down');
+  }
   throw new Error('404 ' + u);
 };
+let ensemblCalls = 0;
 
 const page = fs.readFileSync(path.join(import.meta.dirname, '..', 'site', 'index.html'), 'utf8');
 const script = page.match(/<script>([\s\S]*)<\/script>/);
@@ -127,7 +137,7 @@ if(!script){ console.error('no <script> block in site/index.html'); process.exit
 const api = new Function(script[1] + `
   return {init, route, showVariant, geneEntryFor, parseHGVS, submitQuery,
           renderGene, geneTSV, ucscRowToModel, ucscTranscript, resolveViaUcsc,
-          orderedPairs, bestPair, dTm, orderPair, loadGene,
+          orderedPairs, bestPair, dTm, orderPair, loadGene, pairRow, hg19Of,
           setPref:v=>{PREF_MATCHED=v},
           view:()=>document.querySelector('#view').innerHTML};`)();
 
@@ -339,6 +349,27 @@ ok(cols[3] === '', 'the PCR-positive-control column is left empty');
 ok(cols[4] === '40 nmol (10-99 bases)' && cols[5] === 'RP-HPLC' && cols[6] === 'H2O-100 \u00b5M',
    'the three fixed parameters close every line');
 ok(!/[\r\n]/.test(rows[0]), 'a line carries no stray newline');
+
+/* ---- primer sheet row for "Copy pair" ---- */
+const pb = api.bestPair(oa);
+const prow = api.pairRow(og, oa, pb).split('\t');
+ok(prow.length === 9, `nine columns, one per sheet column (got ${prow.length})`);
+ok(prow[0] === 'PLUSG-E2-F' && prow[2] === 'PLUSG-E2-R', 'F and R names in columns 1 and 3');
+ok(prow[1] === pb.f_seq && prow[3] === pb.r_seq, 'sequences in columns 2 and 4');
+ok(prow[4] === 'PLUSG', 'column 5 is the gene');
+ok(prow[5] === '{hg19}', 'column 6 waits for the hg19 lookup');
+ok(prow[6] === `chr7:${pb.start}+${pb.end}`, `column 7 is chrN:start+end on hg38 (got "${prow[6]}")`);
+ok(prow[7] === String(pb.product), 'column 8 is the product size');
+ok(prow[8] === String(Math.round((pb.f_tm + pb.r_tm) / 2)), 'column 9 is the mean Tm, rounded');
+ok(await api.hg19Of('7', 1950, 2059) === 'chr7:11950+12059', 'hg19 comes from the Ensembl mapping');
+const ensBefore = ensemblCalls;
+await api.hg19Of('7', 1950, 2059);
+ok(ensemblCalls === ensBefore, 'a region already looked up is not asked again');
+ok(await api.hg19Of('7', 1, 500) === '', 'a region that maps in pieces is left empty');
+ok(await api.hg19Of('7', 5, 9) === '', 'a network failure leaves hg19 empty, it does not throw');
+api.renderGene(og, 2);
+ok(has('data-pair=') && has('Copy pair'), 'the exon card carries the Copy pair button');
+ok(!has('Copy amplicon'), 'the Copy amplicon button is gone');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
