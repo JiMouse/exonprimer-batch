@@ -82,6 +82,13 @@ for (const [txt, check] of cases){
 }
 ok(R.parseHGVS('not a variant') === null, 'reject free text');
 ok(R.parseHGVS('') === null, 'reject empty');
+{ // ClinVar style "NM_x.v(GENE):c." - the symbol must not stay glued to the accession,
+  // or the version check sees "NM_x.v(GENE)" != "NM_x.v" and warns falsely.
+  const v = R.parseHGVS('NM_001165963.4(SCN1A):c.2435C>T');
+  ok(v && v.ref === 'NM_001165963.4' && v.refGene === 'SCN1A' && v.cpos === 2435,
+     'NM_(GENE) prefix splits into accession and symbol');
+  ok(R.parseHGVS('NM_001165963.4:c.2435C>T').refGene === undefined, 'no symbol when none given');
+}
 
 /* ---- CDS mapping, both strands ---- */
 for (const [name, g] of [['plus', PLUS], ['minus', MINUS]]){

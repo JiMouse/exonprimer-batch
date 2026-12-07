@@ -291,8 +291,14 @@ function parseHGVS(raw){
                   pos:+g[2].replace(/,/g,''), desc:s};
     return null;
   }
-  const [, refName, type, rest] = m;
+  let [, refName, type, rest] = m;
+  // ClinVar-style "NM_001165963.4(SCN1A)": keep the accession as the reference
+  // and the symbol apart, so version checks and lookups see the bare accession.
+  let refGene = null;
+  const pg = refName && refName.match(/^(.+?)\(([A-Za-z0-9_.-]+)\)$/);
+  if(pg){ refName = pg[1]; refGene = pg[2]; }
   const out = {kind:type, ref:refName||null, desc:s, rest};
+  if(refGene) out.refGene = refGene;
   if(type==='g'){
     const p = rest.match(/^([0-9,]+)/);
     if(!p) return null;
@@ -581,10 +587,14 @@ function geneEntryFor(v){
     const tx = META.genes.find(g=>bare(g.transcript)===acc || bare(g.refseq)===acc);
     if(tx){
       const full = (tx.refseq && bare(tx.refseq)===acc) ? tx.refseq : tx.transcript;
+      const warns = [];
+      // "NM_x(GENE)" naming a different gene than the accession belongs to.
+      if(v.refGene && v.refGene.toUpperCase()!==String(tx.gene).toUpperCase())
+        warns.push(`You wrote ${v.refGene} next to ${v.ref}, but that accession is ${tx.gene} in this panel. Check which one you meant.`);
       // Same accession, different version: c. numbering can differ.
       if(full && full.toUpperCase()!==v.ref.toUpperCase())
-        return {hit:tx, warn:`You gave ${v.ref}; this panel used ${full}. Coding coordinates usually agree between versions, but confirm before ordering.`};
-      return {hit:tx};
+        warns.push(`You gave ${v.ref}; this panel used ${full}. Coding coordinates usually agree between versions, but confirm before ordering.`);
+      return warns.length ? {hit:tx, warn:warns.join(' ')} : {hit:tx};
     }
     if(/^(?:chr)?[0-9XYMxym]+$/.test(v.ref) || /^NC_0000/i.test(v.ref)){ /* a chromosome, handled below */ }
     else if(looksLikeAccession(v.ref) && v.kind!=='g'){
