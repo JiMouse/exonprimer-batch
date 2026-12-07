@@ -635,7 +635,7 @@ function variantPanel(v, res, entry){
     const b=bestPair(a);
     if(!b) return '';
     const cls = a.status==='OK'?'ok':a.status==='CHECK'?'check':'fail';
-    return `<tr><td><button type="button" class="copy-mini" data-copy="${esc(g.gene)}_E${esc(a.label)}" data-what="${esc(g.gene)}_E${esc(a.label)}" title="Copy primer name" aria-label="Copy primer name ${esc(g.gene)}_E${esc(a.label)}">&#x29C9;</button><a href="#${encodeURIComponent(g.gene)}/${a.exons[0]}">${esc(g.gene)}_E${esc(a.label)}</a> <span class="pill ${cls}">${esc(a.status)}</span></td>
+    return `<tr><td><button type="button" class="copy-mini" data-copy="${esc(g.gene)}?E${esc(a.label)}" data-what="${esc(g.gene)}?E${esc(a.label)}" title="Copy as an Excel search: ? matches _ or -" aria-label="Copy primer name ${esc(g.gene)}_E${esc(a.label)}">&#x29C9;</button><a href="#${encodeURIComponent(g.gene)}/${a.exons[0]}">${esc(g.gene)}_E${esc(a.label)}</a> <span class="pill ${cls}">${esc(a.status)}</span></td>
       <td class="seq">${esc(b.f_seq)}</td><td class="seq">${esc(b.r_seq)}</td><td>${b.product} bp</td>
       <td class="${dTm(b)>DTM_LIMIT?'hot':''}">${dTmText(b)}</td>
       <td>${fmt(b.start)}–${fmt(b.end)}</td></tr>`;
