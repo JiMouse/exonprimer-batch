@@ -137,7 +137,7 @@ if(!script){ console.error('no <script> block in site/index.html'); process.exit
 const api = new Function(script[1] + `
   return {init, route, showVariant, geneEntryFor, parseHGVS, submitQuery,
           renderGene, geneTSV, ucscRowToModel, ucscTranscript, resolveViaUcsc,
-          orderedPairs, bestPair, dTm, orderPair, loadGene, pairRow, hg19Of,
+          orderedPairs, bestPair, dTm, orderPair, loadGene, pairRow, hg19Of, sheetDate,
           setPref:v=>{PREF_MATCHED=v},
           view:()=>document.querySelector('#view').innerHTML};`)();
 
@@ -353,14 +353,20 @@ ok(!/[\r\n]/.test(rows[0]), 'a line carries no stray newline');
 /* ---- primer sheet row for "Copy pair" ---- */
 const pb = api.bestPair(oa);
 const prow = api.pairRow(og, oa, pb).split('\t');
-ok(prow.length === 9, `nine columns, one per sheet column (got ${prow.length})`);
-ok(prow[0] === 'PLUSG-E2-F' && prow[2] === 'PLUSG-E2-R', 'F and R names in columns 1 and 3');
-ok(prow[1] === pb.f_seq && prow[3] === pb.r_seq, 'sequences in columns 2 and 4');
-ok(prow[4] === 'PLUSG', 'column 5 is the gene');
-ok(prow[5] === '{hg19}', 'column 6 waits for the hg19 lookup');
-ok(prow[6] === `chr7:${pb.start}+${pb.end}`, `column 7 is chrN:start+end on hg38 (got "${prow[6]}")`);
-ok(prow[7] === String(pb.product), 'column 8 is the product size');
-ok(prow[8] === String(Math.round((pb.f_tm + pb.r_tm) / 2)), 'column 9 is the mean Tm, rounded');
+ok(prow.length === 13, `thirteen columns, one per sheet column (got ${prow.length})`);
+ok(prow[0] === '{date}', 'column 1 waits for the date of the click');
+ok(prow[1] === '', 'column 2 is left empty');
+ok(prow[2] === 'PLUSG', 'column 3 is the gene');
+ok(prow[3] === 'PLUSG-E2-F' && prow[5] === 'PLUSG-E2-R', 'F and R names in columns 4 and 6');
+ok(prow[4] === pb.f_seq && prow[6] === pb.r_seq, 'sequences in columns 5 and 7');
+ok(prow[7] === '{hg19}', 'column 8 waits for the hg19 lookup');
+ok(prow[8] === `chr7:${pb.start}+${pb.end}`, `column 9 is chrN:start+end on hg38 (got "${prow[8]}")`);
+ok(prow[9] === String(pb.product), 'column 10 is the product size');
+ok(prow[10] === String(Math.round((pb.f_tm + pb.r_tm) / 2)), 'column 11 is the mean Tm, rounded');
+ok(prow[11] === '', 'column 12 is left empty');
+ok(prow[12] === 'A commander', 'column 13 is the status "A commander"');
+ok(api.sheetDate(new Date(2026, 11, 21)) === '21/12/2026', 'the date reads dd/mm/yyyy');
+ok(api.sheetDate(new Date(2027, 0, 5)) === '05/01/2027', 'day and month are zero-padded');
 ok(await api.hg19Of('7', 1950, 2059) === 'chr7:11950+12059', 'hg19 comes from the Ensembl mapping');
 const ensBefore = ensemblCalls;
 await api.hg19Of('7', 1950, 2059);
