@@ -135,7 +135,7 @@ const page = fs.readFileSync(path.join(import.meta.dirname, '..', 'site', 'index
 const script = page.match(/<script>([\s\S]*)<\/script>/);
 if(!script){ console.error('no <script> block in site/index.html'); process.exit(1); }
 const api = new Function(script[1] + `
-  return {init, route, showVariant, geneEntryFor, parseHGVS, submitQuery,
+  return {init, route, urlQuery, showVariant, geneEntryFor, parseHGVS, submitQuery,
           renderGene, geneTSV, ucscRowToModel, ucscTranscript, resolveViaUcsc,
           orderedPairs, bestPair, dTm, orderPair, loadGene, pairRow, hg19Of, sheetDate,
           setPref:v=>{PREF_MATCHED=v},
@@ -333,6 +333,37 @@ ok(location.hash === 'PLUSG', 'whitespace and case are handled');
 globalThis.location.hash = '#v=' + encodeURIComponent('PLUSG:c.15T>G');
 await api.route();
 ok(has('PLUSG_E2'), 'route() handles a v= hash');
+
+/* ---- ?v=: a search opened by URL, as variant-toolbox links to it ---- */
+const open = async (search, hash = '') => {
+  globalThis.location.search = search;
+  globalThis.location.hash = hash;
+  globalThis.history.replaceState = (s, t, url) => {
+    const i = url.indexOf('#');
+    globalThis.location.search = '';
+    globalThis.location.hash = i < 0 ? '' : url.slice(i);
+  };
+  els['view'].innerHTML = '';
+  await api.init();
+  await new Promise(r=>setTimeout(r, 0));      // init() does not await route()
+};
+await open('?v=NM_000001.4%3Ac.15T%3EG');
+ok(has('PLUSG_E2') && has('reference base T confirmed'), '?v= opens the variant on load');
+ok(location.hash === '#v=' + encodeURIComponent('NM_000001.4:c.15T>G') && location.search === '',
+   `and becomes the usual shareable hash (got "${location.search}${location.hash}")`);
+await open('?class=3&v=PLUSG:g.2004T>G&lang=fr');
+ok(has('PLUSG_E2'), 'an unencoded GENE:g. query among other parameters works too');
+await open('?v=plusg');
+ok(location.hash === '#PLUSG' && has('<h2>PLUSG</h2>'), '?v= with a gene symbol opens the gene');
+await open('?v=MINUSG', '#PLUSG/2');
+ok(location.hash === '#PLUSG/2' && has('PLUSG_E2'), 'a hash already present wins over ?v=');
+await open('?v=');
+ok(location.hash === '' && view() === '', 'an empty ?v= leaves the home page alone');
+ok(api.urlQuery('?v=PLUSG:c.10+5G>A') === 'PLUSG:c.10+5G>A',
+   'a literal + stays an intron offset, never a space');
+ok(api.urlQuery('?v=PLUSG%3Ac.10%2B5G%3EA') === 'PLUSG:c.10+5G>A', 'and so does an encoded one');
+ok(api.urlQuery('?v=PLUSG%3A+c.15T%3EG') === 'PLUSG: c.15T>G', 'any other + is a space');
+ok(api.urlQuery('?v=PLUSG%') === 'PLUSG%', 'a malformed escape does not throw');
 
 /* ---- order rows for the synthesis order sheet ---- */
 const og = await api.loadGene('PLUSG');

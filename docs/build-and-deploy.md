@@ -68,7 +68,7 @@ design answers from the per-chunk caches and is much shorter.
    (you can choose the assembly and pass extra options there).
 4. The site appears at `https://<user>.github.io/<repo>/` — for this repository,
    <https://jimouse.github.io/exonprimer-batch>. Links like `…/#MTHFR/5` open a gene and exon
-   directly, and `…/#v=POLG:c.2243G%3EC` opens a variant. The full Excel is downloadable from
+   directly, and `…/#v=POLG:c.2243G%3EC` or `…/?v=POLG:c.2243G%3EC` opens a variant. The full Excel is downloadable from
    the site and from each workflow run's artifacts.
 
 The workflow runs the offline tests, designs primers, deploys `site/` and commits the built data
