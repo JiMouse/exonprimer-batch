@@ -151,6 +151,7 @@ async function init(){
   convert the position in your browser — on click only. Amplicons are keyed on the genomic position, so alternative
   transcripts that share an exon share the amplicon.`
     + (META.errors && META.errors.length ? `<br>Genes not processed: ${META.errors.map(e=>esc(e.gene)).join(', ')}.` : '');
+  adoptUrlQuery();
   route();
 }
 
@@ -159,6 +160,28 @@ async function loadGene(sym){
   if(!hit) return null;
   if(!cache[hit.gene]) cache[hit.gene] = await (await fetch(`data/genes/${encodeURIComponent(hit.gene)}.json`)).json();
   return cache[hit.gene];
+}
+
+/* ---------- opening a search by URL: ?v=<gene or variant> ----------------
+   The same parameter as variant-toolbox, so the two sites link alike. The
+   page navigates by hash, so the parameter is rewritten once, on load, into
+   the hash the search box would have produced: a single state, and Back and
+   the Home link never meet a stale ?v=. A hash already present wins.
+
+   URLSearchParams is avoided on purpose: it reads "+" as a space, which would
+   turn a hand-typed c.1129+5G>A into c.11295G>A, silently another position.
+   A "+" followed by a digit is therefore an intron offset, any other a space. */
+function urlQuery(search){
+  const m = /[?&]v=([^&]*)/.exec(search || '');
+  if(!m) return '';
+  const raw = m[1].replace(/\+(?!\d)/g, ' ');
+  try{ return decodeURIComponent(raw).trim(); }catch(e){ return raw.trim(); }
+}
+function adoptUrlQuery(){
+  const q = urlQuery(location.search);
+  if(!q) return;
+  const hash = location.hash.length > 1 ? location.hash : '#' + hashFor(q);
+  history.replaceState(null, '', location.pathname + hash);
 }
 
 async function route(){
@@ -916,12 +939,14 @@ function geneTSV(gene){
   return rows.map(r=>r.join('\t')).join('\n');
 }
 
-function submitQuery(text){
-  const t = text.trim();
-  if(!t) return;
+function hashFor(t){
   // A gene symbol wins over variant parsing, so a symbol is never misread.
   const isGene = META && META.genes.some(g=>g.gene.toUpperCase()===t.toUpperCase());
-  location.hash = isGene ? t.toUpperCase() : 'v=' + encodeURIComponent(t);
+  return isGene ? t.toUpperCase() : 'v=' + encodeURIComponent(t);
+}
+function submitQuery(text){
+  const t = text.trim();
+  if(t) location.hash = hashFor(t);
 }
 $('#home').addEventListener('click', e=>{
   if(e.metaKey||e.ctrlKey||e.shiftKey||e.button) return;   // let modified clicks open normally

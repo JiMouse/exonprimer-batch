@@ -15,7 +15,12 @@ c.2243-12T>C               CFTR:c.1521_1523del  chr15:89327201
 
 It resolves `c.`, `n.`, `g.` and `p.` descriptions, intron offsets (`c.1129+5`), ranges
 (`c.1129_1130del`) and plain coordinates. A gene symbol always wins over variant parsing, so a
-symbol is never misread. Links are shareable: `…/#v=POLG:c.2243G%3EC`.
+symbol is never misread.
+
+Links are shareable: `…/#v=POLG:c.2243G%3EC`. Other sites can link with the `v` parameter instead,
+the one [variant-toolbox](https://jimouse.github.io/variant-toolbox/) uses:
+`…/?v=NM_000546.6%3Ac.524G%3EA`. It takes anything the search box takes, a gene symbol included,
+and the page rewrites it into the `#v=` form on load.
 
 This runs entirely in the browser — the published JSON already carries each transcript's CDS
 structure, strand and amplicon spans, so no server or API is involved.

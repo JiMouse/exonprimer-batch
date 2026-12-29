@@ -16,7 +16,7 @@ conversion and never renumbered), the UCSC route end to end (0-based half-open r
 1-based exons, a foreign `c.` lands on the right genomic base, a shared exon is recognised, a
 gene outside the panel is reported as such), ΔTm display and re-ordering including the guard
 that never promotes a pair with an off-target product, that a gene symbol is never routed as
-a variant, and the oligo order rows: seven tab-separated columns in the order of the synthesis
+a variant, that `?v=` opens a variant or a gene on load without ever reading an intron `+` as a space, and the oligo order rows: seven tab-separated columns in the order of the synthesis
 order sheet, `GENE-E<exon>-F`/`-R` names, the sequence length, an empty PCR-positive-control
 cell and the three fixed parameters.
 
