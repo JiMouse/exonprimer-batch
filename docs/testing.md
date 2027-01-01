@@ -43,3 +43,6 @@ finds them, that a primer ending on one is put first and named in the warnings, 
 identical copy is reported as co-amplified, and that `paralog=False` leaves the design untouched.
 The page test checks that the ΔTm preference never promotes a pair that matches the copy.
 
+`node tests/test_page.mjs` also runs the colour button (light, dark, automatic): light until
+something is chosen, the saved choice applied before the page is drawn, automatic following the
+device, a choice made in another tab followed, and a dark value for every colour.

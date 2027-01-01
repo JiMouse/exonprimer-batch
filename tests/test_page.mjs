@@ -408,5 +408,35 @@ api.renderGene(og, 2);
 ok(has('data-pair=') && has('Copy pair'), 'the exon card carries the Copy pair button');
 ok(!has('Copy amplicon'), 'the Copy amplicon button is gone');
 
+/* ---- light, dark and automatic colours ----
+   The small <script id="theme"> of the head, run on its own. */
+const themeScript = page.match(/<script id="theme">([\s\S]*?)<\/script>/)[1];
+function openPage(saved, deviceDark){
+  const store = saved ? {'exonprimer.theme':saved} : {}, root = {dataset:{}}, heard = {};
+  const device = {matches:deviceDark, addEventListener:(n,f)=>{ heard.device = f; }};
+  const button = {addEventListener:(n,f)=>{ button.click = f; }, setAttribute(){}};
+  const theme = new Function('window', 'document', 'localStorage', themeScript + ';return pageTheme;')(
+    {matchMedia:()=>device, addEventListener:(n,f)=>{ heard[n] = f; }}, {documentElement:root},
+    {getItem:k=>k in store ? store[k] : null, setItem:(k,v)=>{ store[k] = v; }});
+  const before = root.dataset.theme;
+  theme.attach(button);
+  return {store, root, heard, device, button, before};
+}
+ok(openPage(null, true).before === 'light', 'light until something is chosen, even on a dark device');
+ok(openPage('dark', false).before === 'dark', 'a saved choice is applied before the page is drawn');
+ok(openPage('auto', true).before === 'dark' && openPage('auto', false).before === 'light', 'automatic follows the device');
+ok(openPage('purple', true).before === 'light', 'an unknown saved value is ignored');
+const tp = openPage(null, true), seen = [];
+for(let i=0;i<3;i++){ tp.button.click(); seen.push(`${tp.store['exonprimer.theme']}:${tp.root.dataset.theme}`); }
+ok(seen.join() === 'dark:dark,auto:dark,light:light', `the button goes dark, automatic, light (got "${seen}")`);
+const ta = openPage('auto', false);
+ta.device.matches = true; ta.heard.device();
+ok(ta.root.dataset.theme === 'dark', 'automatic changes when the device does');
+ta.store['exonprimer.theme'] = 'light'; ta.heard.storage({key:'exonprimer.theme'});
+ok(ta.root.dataset.theme === 'light' && ta.button.title === 'Colours: Light mode', 'a choice made in another tab is followed');
+const names = css => [...css.matchAll(/(--[\w-]+):/g)].map(m=>m[1]).sort().join();
+ok(names(page.match(/:root\{([^}]*)\}/)[1]) === names(page.match(/:root\[data-theme="dark"\]\{([^}]*)\}/)[1]),
+   'every colour has its dark value');
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
